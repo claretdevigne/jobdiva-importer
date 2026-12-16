@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>JobDiva Importer</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      padding: 16px;
+      margin: 0;
+      color: #1f2937;
+      background: #f8fafc;
+    }
+    h2 { font-size: 16px; margin: 0 0 12px; color: #0f172a; border-bottom: 2px solid #e2e8f0; padding-bottom: 8px; }
+    label { display: block; font-size: 12px; font-weight: 600; margin-top: 10px; color: #374151; }
+    input[type="text"], input[type="password"], input[type="number"] {
+      width: 100%; box-sizing: border-box; padding: 8px; margin-top: 4px;
+      border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: #fff;
+    }
+    .row-inline { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+    .buttons { display: flex; gap: 8px; margin-top: 14px; }
+    button {
+      flex: 1; padding: 10px; border: none; border-radius: 6px; font-weight: 600;
+      cursor: pointer; font-size: 13px;
+    }
+    #btnSave { background: #10b981; color: white; margin-top: 12px; width: 100%; }
+    #btnStart { background: #2563eb; color: white; }
+    #btnStart:disabled { background: #93c5fd; cursor: not-allowed; }
+    #btnStop { background: #ef4444; color: white; }
+    #btnStop:disabled { background: #fca5a5; cursor: not-allowed; }
+    #statusBox {
+      margin-top: 14px; padding: 10px; background: #0f172a; color: #f8fafc;
+      border-radius: 8px; font-size: 12px; min-height: 64px; line-height: 1.5;
+      border-left: 4px solid #3b82f6; word-break: break-word;
+    }
+  </style>
+</head>
+<body>
+  <h2>LinkedIn → JobDiva Importer</h2>
+
+  <label for="sheetUrl">URL Web App (Google Apps Script):</label>
+  <input type="text" id="sheetUrl" placeholder="https://script.google.com/macros/s/.../exec">
+
+  <label for="openaiKey">OpenAI API Key:</label>
+  <input type="password" id="openaiKey" placeholder="sk-...">
+
+  <label for="batchLimit">Cantidad de candidatos a subir:</label>
+  <input type="number" id="batchLimit" value="20" min="1" max="200">
+
+  <div class="row-inline">
+    <input type="checkbox" id="pauseAfterFill" checked>
+    <label for="pauseAfterFill" style="margin:0; font-weight:normal;">
+      Pausar tras llenar cada formulario (para revisar)
+    </label>
+  </div>
+
+  <button id="btnSave" type="button">Guardar configuración</button>
+
+  <div class="buttons">
+    <button id="btnStart" type="button">Iniciar</button>
+    <button id="btnStop" type="button" disabled>Detener</button>
+  </div>
+
+  <div id="statusBox">Ventana móvil lista. Puedes moverla a donde quieras y nunca se cerrará sola.</div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

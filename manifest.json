@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "LinkedIn to JobDiva Auto-Filler",
+  "version": "1.3",
+  "description": "Extrae perfiles de LinkedIn desde Google Sheets, los estructura con OpenAI y rellena New Candidate en JobDiva.",
+  "permissions": [
+    "tabs",
+    "scripting",
+    "storage",
+    "sidePanel"
+  ],
+  "host_permissions": [
+    "https://www.linkedin.com/*",
+    "https://*.jobdiva.com/*",
+    "https://script.google.com/*",
+    "https://script.googleusercontent.com/*",
+    "https://api.openai.com/*"
+  ],
+  "action": {
+    "default_title": "Abrir Panel Lateral JobDiva Importer"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "background": {
+    "service_worker": "background.js"
+  }
+}
