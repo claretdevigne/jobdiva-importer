@@ -33,15 +33,143 @@ async function bringTabToFront(tab) {
   await chrome.tabs.update(tab.id, { active: true });
 }
 
-chrome.runtime.onMessage.addListener((msg) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === "START_BATCH") {
     stopRequested = false;
     runBatch(msg.config);
   } else if (msg.action === "STOP_BATCH") {
     stopRequested = true;
     reportStep("⏹ Proceso detenido por el usuario.", false);
+  } else if (msg.action === "IMPORT_SINGLE_PROFILE") {
+    chrome.storage.local.get(["openaiKey", "openaiModel", "sheetUrl"], (stored) => {
+      const openaiKey = sanitizeAscii(stored.openaiKey);
+      const openaiModel = sanitizeAscii(stored.openaiModel) || "gpt-6-luna";
+
+      if (!openaiKey || !openaiKey.startsWith("sk-")) {
+        reportStep("❌ Configura tu OpenAI API Key en el panel antes de usar 'Agregar a JD'.", false);
+        sendResponse({ started: false });
+        return;
+      }
+
+      sendResponse({ started: true });
+      runSingleProfileImport(sender.tab?.id, msg.url, openaiKey, openaiModel);
+    });
+    return true;
   }
 });
+
+// Detecta si JobDiva pide login (input[type="password"] o URL de login) y espera hasta que el usuario inicie sesión
+async function waitForJobDivaLoginIfNeeded(jdTab) {
+  for (let i = 0; i < 90; i++) { // Hasta 3 minutos (90 * 2s)
+    if (stopRequested) return false;
+
+    const results = await chrome.scripting
+      .executeScript({
+        target: { tabId: jdTab.id, allFrames: true },
+        func: () => {
+          const hasPasswordField = Boolean(
+            document.querySelector('input[type="password"]')
+          );
+          const isLoginUrl = /login|signin/i.test(window.location.href);
+          return hasPasswordField || isLoginUrl;
+        }
+      })
+      .catch(() => []);
+
+    const needsLogin = results.some((r) => r && r.result === true);
+    if (!needsLogin) return true;
+
+    await bringTabToFront(jdTab);
+    await reportStep(
+      "🔐 JobDiva cerró sesión. Inicia sesión en la pestaña de JobDiva; la extensión continuará automáticamente...",
+      true
+    );
+    await sleep(2000);
+  }
+
+  await reportStep("⏱ Tiempo de espera agotado para iniciar sesión en JobDiva.", false);
+  return false;
+}
+
+// Importa únicamente el perfil de LinkedIn donde pulsaste "Agregar a JD"
+async function runSingleProfileImport(liTabId, url, openaiKey, openaiModel) {
+  try {
+    await reportStep("⏳ Extrayendo perfil actual de LinkedIn...", true);
+
+    const [{ result: liData }] = await chrome.scripting.executeScript({
+      target: { tabId: liTabId },
+      files: ["content_linkedin.js"]
+    });
+
+    if (!liData || !liData.ok) {
+      await reportStep("⚠️ No se pudo extraer este perfil de LinkedIn.", false);
+      return;
+    }
+
+    await reportStep(`⏳ Analizando perfil con ${openaiModel}...`, true);
+    const parsedCandidate = await parseWithOpenAI(
+      openaiKey,
+      openaiModel,
+      url,
+      liData.headerText || "",
+      liData.experienceText || "",
+      liData.contactText || ""
+    );
+    parsedCandidate.linkedinUrl = url;
+
+    const fullName = `${parsedCandidate.firstName} ${parsedCandidate.lastName}`.trim();
+    const targetWindow = await getTargetBrowserWindow();
+    const jdTab = await findOrOpenMainJobDivaTab(targetWindow.id);
+    await bringTabToFront(jdTab);
+    await waitForTabLoad(jdTab.id);
+
+    const loggedIn = await waitForJobDivaLoginIfNeeded(jdTab);
+    if (!loggedIn) return;
+
+    await sleep(600);
+    await chrome.scripting.executeScript({
+      target: { tabId: jdTab.id, allFrames: true },
+      files: ["content_jobdiva.js"]
+    });
+
+    const clickResults = await chrome.scripting.executeScript({
+      target: { tabId: jdTab.id, allFrames: true },
+      func: () => window.__openNewCandidatePage()
+    });
+
+    if (clickResults.some((r) => r.result && r.result.clicked)) {
+      await reportStep(`⏳ Abriendo New Candidate para ${fullName}...`, true);
+      await sleep(3200);
+      await chrome.scripting.executeScript({
+        target: { tabId: jdTab.id, allFrames: true },
+        files: ["content_jobdiva.js"]
+      });
+    }
+
+    await reportStep(`⏳ Rellenando y guardando ${fullName} en JobDiva...`, true);
+    const frameResults = await chrome.scripting.executeScript({
+      target: { tabId: jdTab.id, allFrames: true },
+      func: (cand) => window.__fillJobDivaForm(cand),
+      args: [parsedCandidate]
+    });
+
+    const formFrame = frameResults.map((r) => r.result).find((res) => res && res.foundInThisFrame);
+    if (!formFrame || !formFrame.ok) {
+      await reportStep(`❌ Error en JobDiva: ${formFrame?.error || "No se encontró el formulario."}`, false);
+      return;
+    }
+
+    await sleep(2500);
+    await closeCreatedCandidateTabs();
+    await bringTabToFront(jdTab);
+    await reportStep(
+      `✅ Perfil agregado desde LinkedIn: ${fullName} (${parsedCandidate.country} - ${parsedCandidate.state}).`,
+      false
+    );
+  } catch (err) {
+    await reportStep(`❌ Error importando perfil: ${err.message}`, false);
+  }
+}
 
 async function runBatch(config) {
   const sheetUrl = sanitizeAscii(config.sheetUrl);
@@ -115,12 +243,16 @@ async function runBatch(config) {
       );
       parsedCandidate.linkedinUrl = url;
 
-      // PASO 5: Traer pestaña principal de JobDiva al frente
+      // PASO 5: Traer pestaña principal de JobDiva al frente y verificar sesión
       const fullName = `${parsedCandidate.firstName} ${parsedCandidate.lastName}`.trim();
       await reportStep(`[${currentNum}/${batchLimit}] Paso 5/6: Trayendo JobDiva al frente para ${fullName}...`, true);
       const jdTab = await findOrOpenMainJobDivaTab(targetWindow.id);
       await bringTabToFront(jdTab);
       await waitForTabLoad(jdTab.id);
+
+      const loggedIn = await waitForJobDivaLoginIfNeeded(jdTab);
+      if (!loggedIn) break;
+
       await sleep(600);
 
       // PASO 6A: Hacer clic en "New Candidate" si está en el menú principal
