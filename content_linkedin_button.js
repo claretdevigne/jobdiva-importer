@@ -8,7 +8,7 @@
 
   Object.assign(btn.style, {
     position: "fixed",
-    bottom: "24px",
+    bottom: "80px",
     right: "24px",
     zIndex: "999999",
     padding: "10px 16px",

@@ -44,6 +44,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     chrome.storage.local.get(["openaiKey", "openaiModel", "sheetUrl"], (stored) => {
       const openaiKey = sanitizeAscii(stored.openaiKey);
       const openaiModel = sanitizeAscii(stored.openaiModel) || "gpt-6-luna";
+      const sheetUrl = sanitizeAscii(stored.sheetUrl);
 
       if (!openaiKey || !openaiKey.startsWith("sk-")) {
         reportStep("❌ Configura tu OpenAI API Key en el panel antes de usar 'Agregar a JD'.", false);
@@ -52,7 +53,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       sendResponse({ started: true });
-      runSingleProfileImport(sender.tab?.id, msg.url, openaiKey, openaiModel);
+      runSingleProfileImport(sender.tab?.id, msg.url, openaiKey, openaiModel, sheetUrl);
     });
     return true;
   }
@@ -91,8 +92,8 @@ async function waitForJobDivaLoginIfNeeded(jdTab) {
   return false;
 }
 
-// Importa únicamente el perfil de LinkedIn donde pulsaste "Agregar a JD"
-async function runSingleProfileImport(liTabId, url, openaiKey, openaiModel) {
+// Importa únicamente el perfil de LinkedIn donde pulsaste "Agregar a JD" y actualiza Google Sheets
+async function runSingleProfileImport(liTabId, url, openaiKey, openaiModel, sheetUrl) {
   try {
     await reportStep("⏳ Extrayendo perfil actual de LinkedIn...", true);
 
@@ -162,12 +163,38 @@ async function runSingleProfileImport(liTabId, url, openaiKey, openaiModel) {
     await sleep(2500);
     await closeCreatedCandidateTabs();
     await bringTabToFront(jdTab);
+
+    // Actualizar o agregar la fila en Google Sheets y mostrar el resultado real
+    let sheetMsg = "";
+    if (sheetUrl && sheetUrl.startsWith("https://")) {
+      const sheetResult = await markUrlInSheet(sheetUrl, url, "Cargado", fullName);
+      sheetMsg = sheetResult.ok
+        ? ` | Sheet: ${sheetResult.mode}${sheetResult.row ? " (fila " + sheetResult.row + ")" : ""}`
+        : ` | Error Sheet: ${sheetResult.error}`;
+    } else {
+      sheetMsg = " | Sin URL de Sheet configurada.";
+    }
+
     await reportStep(
-      `✅ Perfil agregado desde LinkedIn: ${fullName} (${parsedCandidate.country} - ${parsedCandidate.state}).`,
+      `✅ Perfil agregado desde LinkedIn: ${fullName} (${parsedCandidate.country} - ${parsedCandidate.state})${sheetMsg}`,
       false
     );
   } catch (err) {
     await reportStep(`❌ Error importando perfil: ${err.message}`, false);
+  }
+}
+
+async function markUrlInSheet(sheetUrl, url, status, name) {
+  try {
+    const resp = await fetch(sheetUrl, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({ url, status, name })
+    });
+    const text = await resp.text();
+    return JSON.parse(text);
+  } catch (err) {
+    return { ok: false, error: err.message };
   }
 }
 
@@ -383,24 +410,24 @@ Reglas estrictas:
 2. EMAIL (MUY IMPORTANTE): Revisa con lupa "--- INFORMACIÓN DE CONTACTO ---" y "--- CABECERA DEL PERFIL ---". Si aparece CUALQUIER correo electrónico real (con @, ej. gmail, hotmail, outlook, corporativo), úsalo tal cual. SOLO si NO existe absolutamente ningún correo real en el texto, usa: "${fallbackEmail}".
 3. TELÉFONO (MUY IMPORTANTE): Revisa "--- INFORMACIÓN DE CONTACTO ---". Si aparece un número de teléfono real, extrae sus dígitos (sin signos + ni guiones); SOLO si NO existe ningún teléfono real en el texto, usa: "0000000000".
 4. UBICACIÓN DEL CANDIDATO ("country", "state", "city", "zipCode"):
-   - Usa EXCLUSIVAMENTE la ubicación del candidato en "--- CABECERA DEL PERFIL ---" (NO uses el país de la empresa en "--- SECCIÓN EXPERIENCIA ---").
-   - Si "--- CABECERA DEL PERFIL ---" menciona una ubicación (por ejemplo "Estados Unidos", "Miami, Florida, Estados Unidos", "Buenos Aires, Argentina"), ese es el país real del candidato ("United States", "Argentina", etc.).
-   - Si "--- CABECERA DEL PERFIL ---" NO muestra país o es ambiguo, usa el "País detectado por subdominio de URL" (${subdomainCountry || "United States"}).
-   - "country" siempre en inglés estándar de JobDiva: "United States", "Argentina", "Colombia", "Mexico", "Spain", "Chile", "Peru", "Uruguay", "Brazil", "Canada".
-   - "city" y "state" NUNCA pueden quedar vacíos ni contener el nombre del país. Si solo aparece el país sin ciudad ni estado/provincia, usa la capital/ciudad principal y un estado/provincia válido en JobDiva:
-     * United States -> city: "Miami", state: "Florida", zipCode: "33101"
-     * Argentina -> city: "Buenos Aires", state: "Buenos Aires", zipCode: "1000"
-     * Colombia -> city: "Bogotá", state: "Cundinamarca", zipCode: "110111"
-     * Mexico -> city: "Ciudad de México", state: "Ciudad de México", zipCode: "01000"
-     * Peru -> city: "Lima", state: "Lima", zipCode: "15001"
-     * Chile -> city: "Santiago", state: "Región Metropolitana", zipCode: "8320000"
-     * Spain -> city: "Madrid", state: "Madrid", zipCode: "28001"
+  - Usa EXCLUSIVAMENTE la ubicación del candidato en "--- CABECERA DEL PERFIL ---" (NO uses el país de la empresa en "--- SECCIÓN EXPERIENCIA ---").
+  - Si "--- CABECERA DEL PERFIL ---" menciona una ubicación (por ejemplo "Estados Unidos", "Miami, Florida, Estados Unidos", "Buenos Aires, Argentina"), ese es el país real del candidato ("United States", "Argentina", etc.).
+  - Si "--- CABECERA DEL PERFIL ---" NO muestra país o es ambiguo, usa el "País detectado por subdominio de URL" (${subdomainCountry || "United States"}).
+  - "country" siempre en inglés estándar de JobDiva: "United States", "Argentina", "Colombia", "Mexico", "Spain", "Chile", "Peru", "Uruguay", "Brazil", "Canada".
+  - "city" y "state" NUNCA pueden quedar vacíos ni contener el nombre del país. Si solo aparece el país sin ciudad ni estado/provincia, usa la capital/ciudad principal y un estado/provincia válido en JobDiva:
+    - United States -> city: "Miami", state: "Florida", zipCode: "33101"
+    - Argentina -> city: "Buenos Aires", state: "Buenos Aires", zipCode: "1000"
+    - Colombia -> city: "Bogotá", state: "Cundinamarca", zipCode: "110111"
+    - Mexico -> city: "Ciudad de México", state: "Ciudad de México", zipCode: "01000"
+    - Peru -> city: "Lima", state: "Lima", zipCode: "15001"
+    - Chile -> city: "Santiago", state: "Región Metropolitana", zipCode: "8320000"
+    - Spain -> city: "Madrid", state: "Madrid", zipCode: "28001"
 5. "jobTitle" y "company": extrae el cargo y la empresa del PRIMER puesto (el más reciente) que aparece en "--- SECCIÓN EXPERIENCIA ---". No inventes cargos.
 6. FECHAS DE EXPERIENCIA (PROHIBIDO INVENTAR):
-   - Lee la fecha exacta del primer puesto en "--- SECCIÓN EXPERIENCIA ---" (por ejemplo: "ago. de 2026 - actualidad" -> startMonth: "Aug", startYear: "2026", endMonth: "Dec", endYear: "2026").
-   - "startMonth" y "endMonth" deben ser abreviaturas de 3 letras en inglés ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec").
-   - Si el puesto actual dice "actualidad" o "Present", pon "endMonth": "Dec" y "endYear": "2026".
-   - Si no se encontró ninguna fecha en el texto, devuelve "" (cadena vacía) en startMonth, startYear, endMonth y endYear. NUNCA inventes una fecha falsa.
+  - Lee la fecha exacta del primer puesto en "--- SECCIÓN EXPERIENCIA ---" (por ejemplo: "ago. de 2026 - actualidad" -> startMonth: "Aug", startYear: "2026", endMonth: "Dec", endYear: "2026").
+  - "startMonth" y "endMonth" deben ser abreviaturas de 3 letras en inglés ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec").
+  - Si el puesto actual dice "actualidad" o "Present", pon "endMonth": "Dec" y "endYear": "2026".
+  - Si no se encontró ninguna fecha en el texto, devuelve "" (cadena vacía) en startMonth, startYear, endMonth y endYear. NUNCA inventes una fecha falsa.
 7. "summary": descripción breve del puesto o perfil profesional (máximo 250 caracteres).`;
 
   const response = await fetch("https://api.openai.com/v1/chat/completions", {
