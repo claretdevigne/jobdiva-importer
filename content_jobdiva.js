@@ -191,7 +191,7 @@ window.__fillJobDivaForm = async function (candidate) {
 
     if (match) {
       simulateFullClick(match, false);
-      await sleep(400);
+      await sleep(450);
       return (btn.innerText || "").trim().toLowerCase().includes(target);
     }
 
@@ -208,11 +208,37 @@ window.__fillJobDivaForm = async function (candidate) {
     const btn = getDropdownButtonByLabel("State", true);
     if (!btn) return false;
 
-    if (stateText) {
-      const matched = await selectFromButton(btn, stateText, false);
+    const normalized = (stateText || "").toLowerCase().trim();
+    const aliases = [stateText].filter(Boolean);
+
+    // Alias comunes en español -> cómo los guarda JobDiva
+    if (
+      normalized.includes("ciudad de m") ||
+      normalized === "cdmx" ||
+      normalized.includes("distrito federal") ||
+      normalized === "df" ||
+      normalized === "d.f." ||
+      normalized === "mexico city"
+    ) {
+      aliases.push("Mexico City", "Distrito Federal", "Ciudad de Mexico", "D.F.", "Estado de Mexico", "Mexico");
+    } else if (normalized.includes("nuevo le")) {
+      aliases.push("Nuevo Leon");
+    } else if (normalized.includes("yucat")) {
+      aliases.push("Yucatan");
+    } else if (normalized.includes("quer")) {
+      aliases.push("Queretaro");
+    } else if (normalized.includes("michoac")) {
+      aliases.push("Michoacan");
+    } else if (normalized.includes("san luis")) {
+      aliases.push("San Luis Potosi");
+    }
+
+    for (const candidateState of aliases) {
+      const matched = await selectFromButton(btn, candidateState, false);
       if (matched && (btn.innerText || "").trim().length > 0) return true;
     }
 
+    // Fallback al primero de la lista solo si ningún alias coincidió
     btn.focus();
     simulateFullClick(btn, true);
     await sleep(750);
@@ -234,6 +260,25 @@ window.__fillJobDivaForm = async function (candidate) {
       }
     }
 
+    return false;
+  }
+
+  async function ensureCountrySelected(targetCountry) {
+    const countryToUse = (targetCountry || "United States").trim();
+    const btn = getDropdownButtonByLabel("Country", true);
+    if (!btn) return false;
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const currentText = (btn.innerText || "").trim().toLowerCase();
+      if (currentText.includes(countryToUse.toLowerCase())) {
+        return true;
+      }
+      const ok = await selectFromButton(btn, countryToUse, false);
+      await sleep(1200);
+      if (ok && (btn.innerText || "").trim().toLowerCase().includes(countryToUse.toLowerCase())) {
+        return true;
+      }
+    }
     return false;
   }
 
@@ -260,31 +305,31 @@ window.__fillJobDivaForm = async function (candidate) {
     return Boolean(finalCheck && finalCheck.offsetParent !== null);
   }
 
-  // Auditoría completa de todos los campos obligatorios antes de guardar
+  // Auditoría completa respetando el orden: Country -> State -> City -> Zip Code
   async function verifyAndRepairAllFields() {
     const safeCountry = candidate.country || "United States";
     const safeCity = candidate.city || "Miami";
     const safeZip = candidate.zipCode || "1000";
 
-    // 1. Verificar desplegables obligatorios
     const resumeBtn = getDropdownButtonByLabel("Resume Source", true);
     if (resumeBtn && !(resumeBtn.innerText || "").trim()) {
       await pickMuiDropdown("Resume Source", "LinkedIn", true, false);
     }
 
-    const countryBtn = getDropdownButtonByLabel("Country", true);
-    if (countryBtn && !(countryBtn.innerText || "").trim()) {
-      await pickMuiDropdown("Country", safeCountry, true, false);
-      await sleep(1000);
+    // 1. País
+    const countryOk = await ensureCountrySelected(safeCountry);
+    if (!countryOk) {
+      return { ok: false, missing: [`Country (${safeCountry})`], visibleErrors: [] };
     }
 
+    // 2. Estado (después de confirmar el país)
     const stateBtn = getDropdownButtonByLabel("State", true);
     if (stateBtn && !(stateBtn.innerText || "").trim()) {
       await pickStateWithFallback(candidate.state);
       await sleep(400);
     }
 
-    // 2. Verificar inputs de texto obligatorios (incluyendo Zip Code * y City *)
+    // 3. Inputs de texto obligatorios (incluye City y Zip Code al final)
     const requiredTextChecks = [
       { label: "First Name", fallback: candidate.firstName },
       { label: "Last Name", fallback: candidate.lastName },
@@ -300,7 +345,6 @@ window.__fillJobDivaForm = async function (candidate) {
           setJDInputValue(field, item.fallback);
           await sleep(150);
         }
-        // Disparar blur/change real para que React actualice el estado del campo
         field.focus();
         field.dispatchEvent(new Event("input", { bubbles: true }));
         field.dispatchEvent(new Event("change", { bubbles: true }));
@@ -311,18 +355,16 @@ window.__fillJobDivaForm = async function (candidate) {
 
     await sleep(300);
 
-    // 3. Comprobar qué campos siguen vacíos tras la reparación
     const missing = [];
     if (!(getDropdownButtonByLabel("Resume Source", true)?.innerText || "").trim()) missing.push("Resume Source");
     if (!(getDropdownButtonByLabel("Country", true)?.innerText || "").trim()) missing.push("Country");
     if (!(getFieldByLabel("First Name", true)?.value || "").trim()) missing.push("First Name");
     if (!(getFieldByLabel("Last Name", true)?.value || "").trim()) missing.push("Last Name");
     if (!(getFieldByLabel("Email", true)?.value || "").trim()) missing.push("Email");
-    if (!(getFieldByLabel("City", true)?.value || "").trim()) missing.push("City");
     if (!(getDropdownButtonByLabel("State", true)?.innerText || "").trim()) missing.push("State");
+    if (!(getFieldByLabel("City", true)?.value || "").trim()) missing.push("City");
     if (!(getFieldByLabel("Zip Code", true)?.value || "").trim()) missing.push("Zip Code");
 
-    // 4. Detectar mensajes rojos de validación en pantalla
     const visibleErrors = Array.from(document.querySelectorAll("p, span, div"))
       .filter((el) => {
         if (el.offsetParent === null || el.children.length > 0) return false;
@@ -346,33 +388,38 @@ window.__fillJobDivaForm = async function (candidate) {
 
     let filledCount = 0;
 
-    // 1. BASIC INFO
+    // 1. BASIC INFO (nombre, correo, teléfono)
     if (await pickMuiDropdown("Resume Source", "LinkedIn", true, false)) filledCount++;
-
-    if (await pickMuiDropdown("Country", candidate.country || "United States", true, false)) {
-      filledCount++;
-      await sleep(1200);
-    }
-
     if (setTextByLabel("First Name", candidate.firstName, true)) filledCount++;
     if (setTextByLabel("Last Name", candidate.lastName, true)) filledCount++;
     if (setTextByLabel("Email", candidate.email, true)) filledCount++;
     if (setTextByLabel("Cell Phone", candidate.phone, false)) filledCount++;
 
-    // Orden estricto en ubicación: primero State *, luego City * y al final Zip Code *
+    // 2. UBICACIÓN EN ORDEN ESTRICTO: País -> Estado -> Ciudad -> Código Postal
+    const countrySet = await ensureCountrySelected(candidate.country || "United States");
+    if (!countrySet) {
+      return {
+        foundInThisFrame: true,
+        ok: false,
+        error: `No se pudo seleccionar el país '${candidate.country}' en JobDiva.`
+      };
+    }
+    filledCount++;
+
     if (await pickStateWithFallback(candidate.state)) {
       filledCount++;
       await sleep(400);
     }
+
     if (setTextByLabel("City", candidate.city || "Miami", true)) filledCount++;
     if (setTextByLabel("Zip Code", candidate.zipCode || "1000", true)) filledCount++;
 
-    // 2. SOCIAL NETWORKS
+    // 3. SOCIAL NETWORKS
     if (candidate.linkedinUrl) {
       setTextByLabel("LinkedIn", candidate.linkedinUrl, false);
     }
 
-    // 3. WORK EXPERIENCE
+    // 4. WORK EXPERIENCE
     if (setTextByLabel("Job Title", candidate.jobTitle, false)) filledCount++;
     if (setTextByLabel("Company", candidate.company, false)) filledCount++;
     setTextByLabel("Role / Responsibilities", candidate.summary, false);
@@ -388,7 +435,7 @@ window.__fillJobDivaForm = async function (candidate) {
       if (candidate.endYear && (await selectFromButton(dateSelectBtns[3], candidate.endYear, true))) filledCount++;
     }
 
-    // 4. QUALIFICATIONS -> IGS Candidate? = Yes y Recruiter = Alyn Casaos
+    // 5. QUALIFICATIONS -> IGS Candidate? = Yes y Recruiter = Alyn Casaos
     let igsOk = false;
     let recruiterOk = false;
 
@@ -416,7 +463,7 @@ window.__fillJobDivaForm = async function (candidate) {
       };
     }
 
-    // 5. AUDITORÍA COMPLETA: Verifica y repara cualquier campo vacío (incluido Zip Code *) antes de guardar
+    // 6. Auditoría final antes de guardar
     const audit = await verifyAndRepairAllFields();
     if (!audit.ok) {
       return {
@@ -426,7 +473,7 @@ window.__fillJobDivaForm = async function (candidate) {
       };
     }
 
-    // 6. Hacer clic con coordenadas reales en "Create and Add Another"
+    // 7. Hacer clic en "Create and Add Another"
     window.scrollTo({ top: 0, behavior: "instant" });
     await sleep(500);
 

@@ -202,7 +202,8 @@ async function runBatch(config) {
   const sheetUrl = sanitizeAscii(config.sheetUrl);
   const openaiKey = sanitizeAscii(config.openaiKey);
   const openaiModel = sanitizeAscii(config.openaiModel) || "gpt-6-luna";
-  const batchLimit = parseInt(config.batchLimit, 10) || 3;
+  const startRow = parseInt(config.startRow, 10) || 2;
+  const endRow = parseInt(config.endRow, 10) || startRow;
   const pauseAfterFill = Boolean(config.pauseAfterFill);
   let processedCount = 0;
 
@@ -216,23 +217,22 @@ async function runBatch(config) {
   }
 
   try {
-    while (!stopRequested && processedCount < batchLimit) {
-      const currentNum = processedCount + 1;
-
-      // PASO 1: Consultar Google Sheets
-      await reportStep(`[${currentNum}/${batchLimit}] Paso 1/6: Buscando candidato #${currentNum} en Google Sheets...`, true);
-      const sheetResp = await fetch(sheetUrl);
+    while (!stopRequested) {
+      // PASO 1: Consultar Google Sheets dentro del rango startRow..endRow
+      await reportStep(`[Filas ${startRow}-${endRow}] Paso 1/6: Buscando siguiente candidato pendiente...`, true);
+      const separator = sheetUrl.includes("?") ? "&" : "?";
+      const sheetResp = await fetch(`${sheetUrl}${separator}startRow=${startRow}&endRow=${endRow}`);
       const nextItem = await sheetResp.json();
 
       if (!nextItem.ok) {
-        await reportStep(`✅ ${nextItem.message || "No hay más candidatos pendientes."}`, false);
+        await reportStep(`✅ ${nextItem.message || `Rango ${startRow}-${endRow} completado.`}`, false);
         break;
       }
 
       const { row, url } = nextItem;
 
       // PASO 2: Abrir LinkedIn en primer plano
-      await reportStep(`[${currentNum}/${batchLimit}] Paso 2/6 (Fila ${row}): Abriendo LinkedIn en primer plano...`, true);
+      await reportStep(`[Fila ${row} de ${endRow}] Paso 2/6: Abriendo LinkedIn en primer plano...`, true);
       const targetWindow = await getTargetBrowserWindow();
       const liTab = await chrome.tabs.create({
         windowId: targetWindow.id,
@@ -244,7 +244,7 @@ async function runBatch(config) {
       await sleep(2500);
 
       // PASO 3: Extraer datos en LinkedIn
-      await reportStep(`[${currentNum}/${batchLimit}] Paso 3/6 (Fila ${row}): Extrayendo cabecera, contacto y experiencia...`, true);
+      await reportStep(`[Fila ${row} de ${endRow}] Paso 3/6: Extrayendo cabecera, contacto y experiencia...`, true);
       const [{ result: liData }] = await chrome.scripting.executeScript({
         target: { tabId: liTab.id },
         files: ["content_linkedin.js"]
@@ -259,7 +259,7 @@ async function runBatch(config) {
       }
 
       // PASO 4: Analizar con OpenAI usando el modelo seleccionado
-      await reportStep(`[${currentNum}/${batchLimit}] Paso 4/6 (Fila ${row}): Analizando datos con ${openaiModel}...`, true);
+      await reportStep(`[Fila ${row} de ${endRow}] Paso 4/6: Analizando datos con ${openaiModel}...`, true);
       const parsedCandidate = await parseWithOpenAI(
         openaiKey,
         openaiModel,
@@ -272,7 +272,7 @@ async function runBatch(config) {
 
       // PASO 5: Traer pestaña principal de JobDiva al frente y verificar sesión
       const fullName = `${parsedCandidate.firstName} ${parsedCandidate.lastName}`.trim();
-      await reportStep(`[${currentNum}/${batchLimit}] Paso 5/6: Trayendo JobDiva al frente para ${fullName}...`, true);
+      await reportStep(`[Fila ${row} de ${endRow}] Paso 5/6: Trayendo JobDiva al frente para ${fullName}...`, true);
       const jdTab = await findOrOpenMainJobDivaTab(targetWindow.id);
       await bringTabToFront(jdTab);
       await waitForTabLoad(jdTab.id);
@@ -295,7 +295,7 @@ async function runBatch(config) {
 
       const didClickNewCandidate = clickResults.some((r) => r.result && r.result.clicked);
       if (didClickNewCandidate) {
-        await reportStep(`[${currentNum}/${batchLimit}] Paso 6/6: Abriendo formulario New Candidate...`, true);
+        await reportStep(`[Fila ${row} de ${endRow}] Paso 6/6: Abriendo formulario New Candidate...`, true);
         await sleep(3200);
         await chrome.scripting.executeScript({
           target: { tabId: jdTab.id, allFrames: true },
@@ -304,7 +304,7 @@ async function runBatch(config) {
       }
 
       // PASO 6B: Rellenar formulario y guardar
-      await reportStep(`[${currentNum}/${batchLimit}] Paso 6/6: Rellenando y guardando ${fullName}...`, true);
+      await reportStep(`[Fila ${row} de ${endRow}] Paso 6/6: Rellenando y guardando ${fullName}...`, true);
       const frameResults = await chrome.scripting.executeScript({
         target: { tabId: jdTab.id, allFrames: true },
         func: (cand) => window.__fillJobDivaForm(cand),
@@ -323,32 +323,30 @@ async function runBatch(config) {
         break;
       }
 
-      // Esperar 2.5s por si JobDiva abrió pestaña de perfil creado (viewcandidate) y cerrarla
       await sleep(2500);
       await closeCreatedCandidateTabs();
       await bringTabToFront(jdTab);
 
-      // Marcar fila en Google Sheets
       await markRowInSheet(sheetUrl, row, "Cargado", fullName);
       processedCount++;
 
       if (pauseAfterFill) {
         await reportStep(
-          `✅ Candidato #${processedCount} guardado (${fullName} — ${parsedCandidate.country} / ${parsedCandidate.state}).\nPulsa "Iniciar" para continuar.`,
+          `✅ Fila ${row} guardada (${fullName} — ${parsedCandidate.country} / ${parsedCandidate.state}).\nPulsa "Iniciar" para continuar.`,
           false
         );
         break;
       }
 
       await reportStep(
-        `✅ Guardado ${fullName} (${processedCount}/${batchLimit}) [${parsedCandidate.country} - ${parsedCandidate.state}].\nContinuando con el siguiente...`,
+        `✅ Guardado ${fullName} (Fila ${row} de ${endRow}) [${parsedCandidate.country} - ${parsedCandidate.state}].\nContinuando con el siguiente...`,
         true
       );
       await sleep(3000 + Math.random() * 2500);
     }
 
     if (!pauseAfterFill && !stopRequested && processedCount > 0) {
-      await reportStep(`🎉 Lote completado: ${processedCount} de ${batchLimit} candidatos creados en JobDiva.`, false);
+      await reportStep(`🎉 Rango ${startRow}-${endRow} completado: ${processedCount} candidato(s) creados en JobDiva.`, false);
     }
   } catch (err) {
     await reportStep(`❌ Error inesperado: ${err.message}`, false);
@@ -418,7 +416,7 @@ Reglas estrictas:
     - United States -> city: "Miami", state: "Florida", zipCode: "33101"
     - Argentina -> city: "Buenos Aires", state: "Buenos Aires", zipCode: "1000"
     - Colombia -> city: "Bogotá", state: "Cundinamarca", zipCode: "110111"
-    - Mexico -> city: "Ciudad de México", state: "Ciudad de México", zipCode: "01000"
+    - Mexico -> city: "Mexico City", state: "Mexico City", zipCode: "01000"
     - Peru -> city: "Lima", state: "Lima", zipCode: "15001"
     - Chile -> city: "Santiago", state: "Región Metropolitana", zipCode: "8320000"
     - Spain -> city: "Madrid", state: "Madrid", zipCode: "28001"

@@ -1,12 +1,15 @@
 const sheetUrlInput = document.getElementById("sheetUrl");
 const openaiKeyInput = document.getElementById("openaiKey");
 const openaiModelInput = document.getElementById("openaiModel");
-const batchLimitInput = document.getElementById("batchLimit");
+const startRowInput = document.getElementById("startRow");
+const endRowInput = document.getElementById("endRow");
 const pauseAfterFillInput = document.getElementById("pauseAfterFill");
 const btnSave = document.getElementById("btnSave");
 const btnStart = document.getElementById("btnStart");
 const btnStop = document.getElementById("btnStop");
 const statusBox = document.getElementById("statusBox");
+const tabButtons = document.querySelectorAll(".tab-btn");
+const tabPanels = document.querySelectorAll(".tab-panel");
 
 function cleanAscii(val) {
   return String(val || "").replace(/[^\x21-\x7E]/g, "").trim();
@@ -17,13 +20,27 @@ function setRunningUI(isRunning) {
   btnStop.disabled = !isRunning;
 }
 
+function switchTab(tabId) {
+  tabButtons.forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.tab === tabId);
+  });
+  tabPanels.forEach((panel) => {
+    panel.classList.toggle("active", panel.id === tabId);
+  });
+}
+
+tabButtons.forEach((btn) => {
+  btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+});
+
 chrome.storage.local.get(
-  ["sheetUrl", "openaiKey", "openaiModel", "batchLimit", "pauseAfterFill", "statusText", "isRunning"],
+  ["sheetUrl", "openaiKey", "openaiModel", "startRow", "endRow", "pauseAfterFill", "statusText", "isRunning"],
   (data) => {
     if (data.sheetUrl) sheetUrlInput.value = cleanAscii(data.sheetUrl);
     if (data.openaiKey) openaiKeyInput.value = cleanAscii(data.openaiKey);
     openaiModelInput.value = cleanAscii(data.openaiModel) || "gpt-6-luna";
-    if (data.batchLimit) batchLimitInput.value = data.batchLimit;
+    if (data.startRow) startRowInput.value = data.startRow;
+    if (data.endRow) endRowInput.value = data.endRow;
     if (typeof data.pauseAfterFill === "boolean") {
       pauseAfterFillInput.checked = data.pauseAfterFill;
     }
@@ -57,12 +74,11 @@ btnSave.addEventListener("click", () => {
     {
       sheetUrl: cleanSheetUrl,
       openaiKey: cleanOpenaiKey,
-      openaiModel: cleanOpenaiModel,
-      batchLimit: parseInt(batchLimitInput.value, 10) || 3,
-      pauseAfterFill: pauseAfterFillInput.checked
+      openaiModel: cleanOpenaiModel
     },
     () => {
       statusBox.textContent = `✅ Configuración guardada (Modelo: ${cleanOpenaiModel}).`;
+      switchTab("runTab");
     }
   );
 });
@@ -71,32 +87,33 @@ btnStart.addEventListener("click", () => {
   const sheetUrl = cleanAscii(sheetUrlInput.value);
   const openaiKey = cleanAscii(openaiKeyInput.value);
   const openaiModel = cleanAscii(openaiModelInput.value) || "gpt-6-luna";
-  const batchLimit = parseInt(batchLimitInput.value, 10) || 3;
+  const startRow = parseInt(startRowInput.value, 10) || 2;
+  const endRow = parseInt(endRowInput.value, 10) || startRow;
   const pauseAfterFill = pauseAfterFillInput.checked;
 
-  sheetUrlInput.value = sheetUrl;
-  openaiKeyInput.value = openaiKey;
-  openaiModelInput.value = openaiModel;
-
   if (!sheetUrl || !openaiKey) {
-    statusBox.textContent = "⚠️ Por favor ingresa la URL de Google Sheets y tu OpenAI API Key.";
+    statusBox.textContent = "⚠️ Configura la URL de Google Sheets y tu OpenAI API Key en la pestaña 'Configuración'.";
+    switchTab("configTab");
+    return;
+  }
+
+  if (startRow < 2 || endRow < startRow) {
+    statusBox.textContent = "⚠️ Revisa el rango: la fila inicio debe ser ≥ 2 y la fila final ≥ fila inicio.";
     return;
   }
 
   chrome.storage.local.set(
     {
-      sheetUrl,
-      openaiKey,
-      openaiModel,
-      batchLimit,
+      startRow,
+      endRow,
       pauseAfterFill,
       isRunning: true,
-      statusText: `⏳ Iniciando lote (${batchLimit} candidatos) con ${openaiModel}...`
+      statusText: `⏳ Iniciando lote (filas ${startRow} a ${endRow}) con ${openaiModel}...`
     },
     () => {
       chrome.runtime.sendMessage({
         action: "START_BATCH",
-        config: { sheetUrl, openaiKey, openaiModel, batchLimit, pauseAfterFill }
+        config: { sheetUrl, openaiKey, openaiModel, startRow, endRow, pauseAfterFill }
       });
     }
   );
